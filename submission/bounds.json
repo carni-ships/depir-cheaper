@@ -1,0 +1,67 @@
+{
+  "version": 1,
+  "kind": "construction",
+  "resources": [
+    {
+      "resource": "T",
+      "bound": {
+        "op": "n",
+        "power": {
+          "numerator": "387159",
+          "denominator": "500000"
+        }
+      }
+    },
+    {
+      "resource": "S",
+      "bound": {
+        "op": "n",
+        "power": {
+          "numerator": "1",
+          "denominator": "1"
+        }
+      }
+    },
+    {
+      "resource": "C",
+      "bound": {
+        "op": "n",
+        "power": {
+          "numerator": "387159",
+          "denominator": "500000"
+        }
+      }
+    },
+    {
+      "resource": "P",
+      "bound": {
+        "op": "n",
+        "power": {
+          "numerator": "2",
+          "denominator": "1"
+        }
+      }
+    },
+    {
+      "resource": "U",
+      "bound": {
+        "op": "n",
+        "power": {
+          "numerator": "387159",
+          "denominator": "500000"
+        }
+      }
+    },
+    {
+      "resource": "L",
+      "bound": {
+        "op": "n",
+        "power": {
+          "numerator": "387159",
+          "denominator": "500000"
+        }
+      }
+    }
+  ],
+  "constant_probe_bound": null
+}
