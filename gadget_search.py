@@ -121,7 +121,7 @@ def run_self_test() -> bool:
     q1 = [[(0,), (1,), (), (0, 1)], [(1,), (0,), (0, 1), ()]]
     passed, msg = check_xor_gadget_soundness(2, q0, q1)
     if not passed:
-        print(f"[FAIL] Self-test failed: valid toy PIR rejected: {msg}")
+        print("[FAIL] Self-test failed: valid toy PIR rejected: {msg}")
         ok_all = False
     else:
         print(f"[PASS] Verified valid toy gadget: {msg}")
@@ -129,95 +129,153 @@ def run_self_test() -> bool:
     return ok_all
 
 
-def solve_covering_gadget_milp(m: int, d: int, target_cov: int) -> dict[str, Any]:
-    subsets = list(itertools.combinations(range(m), d))
+def solve_covering_gadget_milp(
+    m: int,
+    d: int,
+    target_cov: int,
+    mixed: bool = False,
+    time_limit: float = 15.0,
+) -> dict[str, Any]:
+    if mixed and d >= 4:
+        subsets = list(itertools.combinations(range(m), d)) + list(itertools.combinations(range(m), d - 1))
+        obj_weights = np.array([float(len(s)) for s in subsets], dtype=float)
+    else:
+        subsets = list(itertools.combinations(range(m), d))
+        obj_weights = np.ones(len(subsets), dtype=float)
+
     n_vars = len(subsets)
     pairs = list(itertools.combinations(range(m), 2))
     n_rows = len(pairs)
 
     a_mat = np.zeros((n_rows, n_vars), dtype=float)
+    pair_idx = {p: r for r, p in enumerate(pairs)}
     for col, s in enumerate(subsets):
-        s_set = set(s)
-        for row, (i, j) in enumerate(pairs):
-            if i in s_set and j in s_set:
-                a_mat[row, col] = 1.0
+        for p in itertools.combinations(s, 2):
+            a_mat[pair_idx[p], col] = 1.0
 
-    c = np.ones(n_vars, dtype=float)
-    constraints = LinearConstraint(a_mat, lb=np.full(n_rows, float(target_cov)), ub=np.full(n_rows, np.inf))
+    constraints = LinearConstraint(
+        a_mat,
+        lb=np.full(n_rows, float(target_cov)),
+        ub=np.full(n_rows, np.inf),
+    )
     integrality = np.ones(n_vars, dtype=int)
     bounds = Bounds(lb=0.0, ub=1.0)
 
-    res = milp(c=c, constraints=constraints, integrality=integrality, bounds=bounds, options={"time_limit": 20.0})
+    res = milp(
+        c=obj_weights,
+        constraints=constraints,
+        integrality=integrality,
+        bounds=bounds,
+        options={"time_limit": time_limit},
+    )
     if not res.success or res.x is None:
-        return {"m": m, "d": d, "target_cov": target_cov, "feasible": False, "status": res.message}
+        return {
+            "m": m,
+            "d": d,
+            "target_cov": target_cov,
+            "mixed": mixed,
+            "feasible": False,
+            "status": str(res.message),
+        }
 
     chosen = [list(subsets[k]) for k in range(n_vars) if res.x[k] > 0.5]
+    total_probes = sum(len(s) for s in chosen)
     pair_lb = math.ceil(math.comb(m, 2) * target_cov / max(math.comb(d, 2), 1))
     efficiency = len(chosen) / max(pair_lb, 1)
-    norm_exponent_proxy = math.log2(len(chosen) * d) / math.log2(m * target_cov + 1)
+    probes_per_pair = total_probes / max(n_rows * target_cov, 1)
+    theory_min_ppp = 2.0 / max(d - 1, 1)
 
     return {
         "m": m,
         "d": d,
         "target_cov": target_cov,
+        "mixed": mixed,
         "feasible": True,
+        "optimal": res.status == 0,
         "num_subsets": len(chosen),
+        "total_probes": total_probes,
         "pair_lower_bound": pair_lb,
         "efficiency_ratio": round(efficiency, 6),
-        "tight_design": len(chosen) == pair_lb,
-        "norm_probe_cost": round(norm_exponent_proxy, 6),
-        "sample_subsets": chosen[:12],
+        "tight_design": (not mixed) and (len(chosen) == pair_lb),
+        "probes_per_pair": round(probes_per_pair, 6),
+        "theory_min_probes_per_pair": round(theory_min_ppp, 6),
+        "gap_to_theory": round(probes_per_pair - theory_min_ppp, 6),
+        "sample_subsets": chosen[:10],
     }
 
 
+def build_task_list() -> list[tuple[int, int, int, bool]]:
+    tasks: list[tuple[int, int, int, bool]] = []
+    for m in range(5, 15):
+        for d in (3, 4, 5):
+            if d >= m or math.comb(m, d) > 1001:
+                continue
+            for mult in (1, 2):
+                tasks.append((m, d, mult, False))
+                if d >= 4 and (math.comb(m, d) + math.comb(m, d - 1)) <= 1001:
+                    tasks.append((m, d, mult, True))
+    return tasks
+
+
 def main() -> None:
-    ap = argparse.ArgumentParser(description="ILP finite-gadget search & soundness verifier for DepirCheaper")
+    ap = argparse.ArgumentParser(description="Expanded ILP finite-gadget search & soundness verifier")
     ap.add_argument("--self-test", action="store_true", help="Run soundness regression tests and exit")
     ap.add_argument("--shard", type=int, default=0)
     ap.add_argument("--num-shards", type=int, default=8)
+    ap.add_argument("--time-limit", type=float, default=15.0)
     ap.add_argument("--out", type=Path, default=Path("out/gadget_shard.json"))
     args = ap.parse_args()
 
     if args.self_test:
-        ok = run_self_test()
-        raise SystemExit(0 if ok else 1)
+        raise SystemExit(0 if run_self_test() else 1)
 
     if not (0 <= args.shard < args.num_shards):
         raise SystemExit(f"Invalid shard {args.shard} for num_shards={args.num_shards}")
 
-    tasks: list[tuple[int, int, int]] = []
-    for m in (5, 6, 7, 8, 9):
-        for d in (3, 4):
-            if d < m:
-                for mult in (1, 2):
-                    tasks.append((m, d, mult))
-
-    soundness_ok = run_self_test()
-    if not soundness_ok:
+    if not run_self_test():
         raise SystemExit("Aborting search: soundness self-test failed")
 
+    tasks = build_task_list()
     findings: list[dict[str, Any]] = []
     tight_count = 0
-    for idx, (m, d, mult) in enumerate(tasks):
+    best_ppp: dict[str, Any] | None = None
+
+    for idx, (m, d, mult, mixed) in enumerate(tasks):
         if idx % args.num_shards != args.shard:
             continue
-        r = solve_covering_gadget_milp(m, d, mult)
+        r = solve_covering_gadget_milp(m, d, mult, mixed=mixed, time_limit=args.time_limit)
         findings.append(r)
         if r.get("tight_design"):
             tight_count += 1
+        if r.get("feasible"):
+            if best_ppp is None or r["probes_per_pair"] < best_ppp["probes_per_pair"]:
+                best_ppp = {
+                    "m": m,
+                    "d": d,
+                    "target_cov": mult,
+                    "mixed": mixed,
+                    "probes_per_pair": r["probes_per_pair"],
+                    "gap_to_theory": r["gap_to_theory"],
+                    "num_subsets": r["num_subsets"],
+                }
 
     out = {
         "shard": args.shard,
         "num_shards": args.num_shards,
+        "total_tasks_global": len(tasks),
         "soundness_self_test": "passed",
         "baseline_ref": {"t": BASELINE_T, "alpha": BASELINE_ALPHA, "Q": BASELINE_Q},
         "tasks_run": len(findings),
         "tight_designs_found": tight_count,
+        "best_probes_per_pair": best_ppp,
         "findings": findings,
     }
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(out, indent=2) + "\n", encoding="utf-8")
-    print(f"[OK] Gadget shard {args.shard}/{args.num_shards}: ran {len(findings)} MILP tasks, tight designs = {tight_count} -> {args.out}")
+    print(
+        f"[OK] Gadget shard {args.shard}/{args.num_shards}: ran {len(findings)}/{len(tasks)} MILP tasks, "
+        f"tight={tight_count}, best_ppp={best_ppp['probes_per_pair'] if best_ppp else None} -> {args.out}"
+    )
 
 
 if __name__ == "__main__":
