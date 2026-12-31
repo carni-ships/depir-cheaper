@@ -1,0 +1,123 @@
+name: DepirCheaper CI & Search
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      run_sweep:
+        description: "Run parallel parameter/mechanism sweep matrix"
+        type: boolean
+        default: false
+      run_submit:
+        description: "Submit verified package to Yukon (requires YUKON_API_KEY secret)"
+        type: boolean
+        default: false
+      claimed_score:
+        description: "Claimed decimal score (e.g. 0.77368573)"
+        type: string
+        default: ""
+      model:
+        description: "AI model label recorded in Yukon note"
+        type: string
+        default: "Gemini"
+      harness:
+        description: "Agent harness label recorded in Yukon note"
+        type: string
+        default: "GitHub Actions"
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run full proof & manifest gate
+        run: python3 verify_all.py --submission-dir submission
+
+  sweep:
+    needs: verify
+    if: github.event_name == 'workflow_dispatch' && inputs.run_sweep == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install scientific packages
+        run: pip install --quiet numpy scipy
+
+      - name: Run sweep shard ${{ matrix.shard }}
+        run: |
+          mkdir -p out
+          python3 verify_all.py --submission-dir submission --sweep --shard ${{ matrix.shard }} --num-shards 8 --out out/shard_${{ matrix.shard }}.json
+
+      - name: Upload shard results
+        uses: actions/upload-artifact@v4
+        with:
+          name: sweep-shard-${{ matrix.shard }}
+          path: out/shard_${{ matrix.shard }}.json
+          retention-days: 7
+
+  submit:
+    needs: verify
+    if: github.event_name == 'workflow_dispatch' && inputs.run_submit == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check required inputs and secrets
+        env:
+          YUKON_API_KEY: ${{ secrets.YUKON_API_KEY }}
+          CLAIMED_SCORE: ${{ inputs.claimed_score }}
+        run: |
+          if [ -z "$YUKON_API_KEY" ]; then
+            echo "Missing YUKON_API_KEY repository secret" >&2
+            exit 1
+          fi
+          if [ -z "$CLAIMED_SCORE" ]; then
+            echo "Missing claimed_score workflow input" >&2
+            exit 1
+          fi
+
+      - name: Dry-run and submit to Yukon
+        env:
+          YUKON_API_KEY: ${{ secrets.YUKON_API_KEY }}
+        run: |
+          yukon login "$YUKON_API_KEY" > /dev/null
+          yukon submit --track main \
+            --claimed-score "${{ inputs.claimed_score }}" \
+            --note-file note.md \
+            --dependencies-file dependencies.json \
+            --model "${{ inputs.model }}" \
+            --harness "${{ inputs.harness }}" \
+            --dry-run
+          yukon submit --track main \
+            --claimed-score "${{ inputs.claimed_score }}" \
+            --note-file note.md \
+            --dependencies-file dependencies.json \
+            --model "${{ inputs.model }}" \
+            --harness "${{ inputs.harness }}"
