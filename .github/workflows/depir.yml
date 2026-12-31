@@ -71,7 +71,7 @@ jobs:
       - name: Run sweep shard ${{ matrix.shard }}
         run: |
           mkdir -p out
-          python3 verify_all.py --submission-dir submission --sweep --shard ${{ matrix.shard }} --num-shards 8 --out out/shard_${{ matrix.shard }}.json
+          python3 gadget_search.py --shard ${{ matrix.shard }} --num-shards 8 --out out/shard_${{ matrix.shard }}.json
 
       - name: Upload shard results
         uses: actions/upload-artifact@v4
