@@ -71,7 +71,7 @@ jobs:
       - name: Run sweep shard ${{ matrix.shard }}
         run: |
           mkdir -p out
-          python3 gadget_search.py --shard ${{ matrix.shard }} --num-shards 8 --out out/shard_${{ matrix.shard }}.json
+          python3 f3_milp_solver.py --d 8 --ub-k 31 --shard ${{ matrix.shard }} --num-shards 8 --time-limit 2400 --out out/shard_${{ matrix.shard }}.json
 
       - name: Upload shard results
         uses: actions/upload-artifact@v4
